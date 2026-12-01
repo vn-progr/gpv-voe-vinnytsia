@@ -1,6 +1,6 @@
 {
   "regionId": "vinnytsia",
-  "lastUpdated": 1796122673,
+  "lastUpdated": 1796122895,
   "fact": {
     "data": {
       "1796076000": {
@@ -71,7 +71,7 @@
           "12": "no",
           "13": "yes",
           "14": "yes",
-          "15": "no",
+          "15": "yes",
           "16": "no",
           "17": "no",
           "18": "no",
@@ -122,7 +122,7 @@
           "11": "no",
           "12": "no",
           "13": "no",
-          "14": "no",
+          "14": "yes",
           "15": "yes",
           "16": "yes",
           "17": "yes",
@@ -228,7 +228,7 @@
           "13": "no",
           "14": "no",
           "15": "no",
-          "16": "no",
+          "16": "yes",
           "17": "yes",
           "18": "yes",
           "19": "yes",
@@ -267,8 +267,8 @@
         "GPV6.1": {
           "1": "yes",
           "2": "yes",
-          "3": "no",
-          "4": "no",
+          "3": "yes",
+          "4": "yes",
           "5": "yes",
           "6": "yes",
           "7": "yes",
@@ -293,8 +293,8 @@
         "GPV6.2": {
           "1": "yes",
           "2": "yes",
-          "3": "no",
-          "4": "no",
+          "3": "yes",
+          "4": "yes",
           "5": "yes",
           "6": "yes",
           "7": "yes",
@@ -632,7 +632,7 @@
         }
       }
     },
-    "update": "01.12.2026 12:57",
+    "update": "01.12.2026 13:01",
     "today": 1796076000
   },
   "preset": {
@@ -659,19 +659,19 @@
       "GPV6.1": "Черга 6.1",
       "GPV6.2": "Черга 6.2"
     },
-    "updateFact": "01.12.2026 12:57"
+    "updateFact": "01.12.2026 13:01"
   },
   "lastUpdateStatus": {
     "status": "parsed",
     "ok": true,
     "code": 200,
     "message": null,
-    "at": 1796122673,
+    "at": 1796122895,
     "attempt": 1
   },
   "regionAffiliation": "Вінницька область",
   "meta": {
     "schemaVersion": "1.0.0",
-    "contentHash": "0aeb3447e5494aeffd2fdabbce7079019c39180de6ad495fd9ef84ca8a9980a6"
+    "contentHash": "f9844fe33fa47ca92ee107bdac530b6deff16b2c3151564a8809e289bada5ca7"
   }
 }
