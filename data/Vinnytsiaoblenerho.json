@@ -1,6 +1,6 @@
 {
   "regionId": "vinnytsia",
-  "lastUpdated": 1796220541,
+  "lastUpdated": 1796220595,
   "fact": {
     "data": {
       "1796162400": {
@@ -666,7 +666,7 @@
     "ok": true,
     "code": 200,
     "message": null,
-    "at": 1796220541,
+    "at": 1796220595,
     "attempt": 1
   },
   "regionAffiliation": "Вінницька область",
