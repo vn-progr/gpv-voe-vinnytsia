@@ -1,6 +1,6 @@
 {
   "regionId": "vinnytsia",
-  "lastUpdated": 1796205113,
+  "lastUpdated": 1796205296,
   "fact": {
     "data": {
       "1796162400": {
@@ -94,7 +94,7 @@
           "9": "no",
           "10": "no",
           "11": "no",
-          "12": "no",
+          "12": "yes",
           "13": "yes",
           "14": "yes",
           "15": "yes",
@@ -632,7 +632,7 @@
         }
       }
     },
-    "update": "02.12.2026 11:51",
+    "update": "02.12.2026 11:54",
     "today": 1796162400
   },
   "preset": {
@@ -659,19 +659,19 @@
       "GPV6.1": "Черга 6.1",
       "GPV6.2": "Черга 6.2"
     },
-    "updateFact": "02.12.2026 11:51"
+    "updateFact": "02.12.2026 11:54"
   },
   "lastUpdateStatus": {
     "status": "parsed",
     "ok": true,
     "code": 200,
     "message": null,
-    "at": 1796205113,
+    "at": 1796205296,
     "attempt": 1
   },
   "regionAffiliation": "Вінницька область",
   "meta": {
     "schemaVersion": "1.0.0",
-    "contentHash": "80c5f7d50deebd9ad47779ccbe017281f3504b977d01950b39503598b606a9ea"
+    "contentHash": "d86912362f1a4febbe609daaaae56e7852c6f9ccfede569ae9bb6c8260fe0486"
   }
 }
