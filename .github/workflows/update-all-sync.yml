@@ -28,14 +28,16 @@ jobs:
       - name: 📦 Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests curl_cffi beautifulsoup4 lxml matplotlib numpy pillow
+          pip install requests beautifulsoup4 lxml playwright matplotlib numpy pillow
+          playwright install chromium
 
       - name: 🔄 Parse BezSvitla & KolyBude (scripts/parser.py)
         run: |
+          mkdir -p data
           echo "🚀 Running scripts/parser.py..."
           python scripts/parser.py
           echo "✅ JSON ready: data/Vinnytsiaoblenerho.json"
-          ls -la data/ || mkdir -p data
+          ls -la data/
 
       - name: 🖼️ Generate Images from New Data
         run: |
@@ -45,7 +47,6 @@ jobs:
           echo "🎨 Starting image generation..."
           mkdir -p "$OUT_DIR"
           
-          # Ваші render скрипти (якщо є)
           if [ -f "scripts/render_png.py" ]; then
             echo "📊 Rendering per-queue charts..."
             python scripts/render_png.py --json "$JSON_FILE" --out "$OUT_DIR"
@@ -70,11 +71,13 @@ jobs:
           git add data/ || echo "No data changes"
           
           # Додаємо картинки та папку hash зі станами рендерерів
-          git add images/Vinnytsiaoblenerho/ || mkdir -p images/Vinnytsiaoblenerho
+          mkdir -p images/Vinnytsiaoblenerho
+          git add images/Vinnytsiaoblenerho/
           
           # Коміт тільки при змінах
           if ! git diff --quiet --cached; then
             git commit -m "🔄 Sync: Data & Images [$(date +%H:%M)]"
+            git pull --rebase
             git push
             echo "✅ Pushed to main!"
           else
