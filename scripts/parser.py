@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-🔌 GPV VOE Вінниця - Dual-Source Parser (BezSvitla + KolyBude API)
-Одночасно опитує bezsvitla.com.ua та https://kolybude.com/api/status?region=vinnytsia,
+🔌 GPV VOE Вінниця - Dual-Source Parser (BezSvitla HTML + KolyBude Playwright DOM)
+Одночасно опитує bezsvitla.com.ua (requests) та kolybude.com (Playwright Chromium),
 зберігає кеш джерел у data/sources_cache.json, а чистий графік → data/Vinnytsiaoblenerho.json
 """
 import json
@@ -17,10 +17,10 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 try:
-    from curl_cffi import requests as cffi_requests
-    HAS_CFFI = True
+    from playwright.sync_api import sync_playwright
+    HAS_PLAYWRIGHT = True
 except ImportError:
-    HAS_CFFI = False
+    HAS_PLAYWRIGHT = False
 
 
 def log(msg):
@@ -42,7 +42,6 @@ ALL_QUEUE_KEYS = list(QUEUE_MAPPING)
 KYIV_TZ = timezone(timedelta(hours=2))
 OUTPUT_FILE = "data/Vinnytsiaoblenerho.json"
 SOURCES_CACHE_FILE = "data/sources_cache.json"
-KOLYBUDE_API_URL = "https://kolybude.com/api/status?region=vinnytsia"
 
 
 def create_session():
@@ -52,13 +51,13 @@ def create_session():
         backoff_factor=0.5,
         status_forcelist=[429, 500, 502, 503, 504]
     )
-    adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=20, pool_maxsize=20)
+    adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=25, pool_maxsize=25)
     s.mount('http://', adapter)
     s.mount('https://', adapter)
     s.headers.update({
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-        'Accept': 'application/json,text/html,application/xhtml+xml,*/*;q=0.9',
-        'Accept-Language': 'uk,en;q=0.9',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'uk-UA,uk;q=0.9,en;q=0.8',
         'Cache-Control': 'no-cache, no-store, must-revalidate',
         'Pragma': 'no-cache',
     })
@@ -111,17 +110,11 @@ def intervals_to_slots(time_strings):
     return slots
 
 
-def pairs_to_slots(interval_pairs):
-    """Перетворює масив пар [['00:00', '03:30'], ['22:00', '24:00']] з KolyBude API у слоти 1..24."""
-    time_strings = [f"{pair[0]}-{pair[1]}" for pair in interval_pairs if isinstance(pair, (list, tuple)) and len(pair) >= 2]
-    return intervals_to_slots(time_strings)
-
-
 def has_outages(slots):
     return bool(slots) and any(v != "yes" for v in slots.values())
 
 
-# --- Парсери для BezSvitla (HTML по чергах) та KolyBude (єдиний JSON API) ---
+# --- Парсер BezSvitla (HTML) ---
 
 def parse_bezsvitla_html(html):
     soup = BeautifulSoup(html, 'html.parser')
@@ -149,66 +142,106 @@ def fetch_bezsvitla(s, q):
         return {'today': None, 'tomorrow': None}
 
 
-def fetch_kolybude_all(s, expected_today_str, expected_tomorrow_str):
+# --- Парсер KolyBude (Playwright DOM) ---
+
+def parse_kolybude_block(soup, block_id):
+    """Витягує інтервали відключень із відрендереного DOM-блоку #today-schedule або #tomorrow-schedule."""
+    block = soup.find('div', id=block_id)
+    if not block:
+        return None
+
+    summary = block.find('div', attrs={'data-testid': 'outage-summary'})
+    if not summary:
+        return None
+
+    intervals = []
+    for span in summary.find_all('span', recursive=False):
+        txt = span.get_text(" ", strip=True)
+        # Відфільтровуємо бейдж статусу ("Без світла 8 год" / "Відключень не передбачено")
+        if parse_time_slot(txt):
+            intervals.append(txt)
+
+    return intervals_to_slots(intervals)
+
+
+def parse_kolybude_rendered_html(html):
+    soup = BeautifulSoup(html, 'html.parser')
+    return {
+        'today': parse_kolybude_block(soup, 'today-schedule'),
+        'tomorrow': parse_kolybude_block(soup, 'tomorrow-schedule'),
+    }
+
+
+def fetch_kolybude_all_playwright():
     """
-    Отримує одним запитом https://kolybude.com/api/status?region=vinnytsia
-    графіки для всіх 12 черг через TLS-імітацію Chrome (обхід Cloudflare 403).
+    Відкриває https://kolybude.com/vinnytsia?group=1.1 у headless Chromium,
+    чекає рендеру React DOM (#today-schedule), а потім швидко перемикає всі 12 черг.
     """
     empty_res = {q: {'today': None, 'tomorrow': None} for q in ALL_QUEUE_KEYS}
-    headers = {
-        'Referer': 'https://kolybude.com/vinnytsia',
-        'Origin': 'https://kolybude.com',
-        'Accept': 'application/json, text/plain, */*',
-        'Accept-Language': 'uk,en;q=0.9',
-    }
+    if not HAS_PLAYWRIGHT:
+        log("  [kolybude] Playwright не встановлено")
+        return empty_res
+
+    res = {}
     try:
-        if HAS_CFFI:
-            r = cffi_requests.get(
-                KOLYBUDE_API_URL,
-                headers=headers,
-                impersonate="chrome",
-                timeout=20
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                headless=True,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                ]
             )
-        else:
-            r = s.get(KOLYBUDE_API_URL, headers=headers, timeout=20)
+            context = browser.new_context(
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                locale="uk-UA",
+                viewport={"width": 1280, "height": 900},
+            )
+            context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+            page = context.new_page()
 
-        if r.status_code != 200:
-            log(f"  [kolybude] HTTP {r.status_code}")
-            return empty_res
+            first_q = ALL_QUEUE_KEYS[0]
+            base_url = "https://kolybude.com/vinnytsia"
+            page.goto(f"{base_url}?group={first_q}", wait_until="domcontentloaded", timeout=30000)
 
-        payload = r.json()
-        api_today = payload.get("todayDate")
-        api_tomorrow = payload.get("tomorrowDate")
-        published = payload.get("published", {})
-        schedules = payload.get("schedules", {})
+            try:
+                page.wait_for_selector("#today-schedule [data-testid='outage-summary']", timeout=20000)
+            except Exception:
+                log(f"  [kolybude] Таймаут очікування DOM. Title: {page.title()!r}")
+                browser.close()
+                return empty_res
 
-        log(f"  [kolybude] API OK: today={api_today} (pub={published.get('today')}), tomorrow={api_tomorrow} (pub={published.get('tomorrow')})")
+            res[first_q] = parse_kolybude_rendered_html(page.content())
 
-        res = {}
-        for q in ALL_QUEUE_KEYS:
-            q_sched = schedules.get(q, {})
-            q_out = {'today': None, 'tomorrow': None}
+            for q in ALL_QUEUE_KEYS[1:]:
+                switched = False
+                btn = page.locator("button", has_text=re.compile(rf"^\s*{re.escape(q)}\s*$")).first
+                if btn.count() > 0:
+                    try:
+                        btn.click(timeout=2000)
+                        page.wait_for_function(
+                            f"() => new URLSearchParams(window.location.search).get('group') === '{q}'",
+                            timeout=3000
+                        )
+                        page.wait_for_timeout(150)
+                        switched = True
+                    except Exception:
+                        switched = False
 
-            for api_day_key, api_date_val in [('today', api_today), ('tomorrow', api_tomorrow)]:
-                if not api_date_val:
-                    continue
-                if api_date_val == expected_today_str:
-                    target_key = 'today'
-                elif api_date_val == expected_tomorrow_str:
-                    target_key = 'tomorrow'
-                else:
-                    continue
+                if not switched:
+                    page.goto(f"{base_url}?group={q}", wait_until="domcontentloaded", timeout=20000)
+                    page.wait_for_selector("#today-schedule [data-testid='outage-summary']", timeout=10000)
 
-                if published.get(api_day_key) is False:
-                    q_out[target_key] = {str(i): "yes" for i in range(1, 25)}
-                elif api_day_key in q_sched and isinstance(q_sched[api_day_key], list):
-                    q_out[target_key] = pairs_to_slots(q_sched[api_day_key])
+                res[q] = parse_kolybude_rendered_html(page.content())
 
-            res[q] = q_out
+            browser.close()
+            ok_count = sum(1 for v in res.values() if v['today'] is not None or v['tomorrow'] is not None)
+            log(f"  [kolybude] Playwright OK: {ok_count}/12 черг")
+            return res
 
-        return res
     except Exception as e:
-        log(f"  [kolybude] API error: {e}")
+        log(f"  [kolybude] Playwright error: {e}")
         return empty_res
 
 
@@ -247,7 +280,7 @@ def pick_best_slots(sources_slots, prev_merged_slots, prev_per_source):
     Зіставляє два джерела з їхніми попередніми станами із data/sources_cache.json:
     1. Якщо обидва джерела доступні, мають відключення і ЗБІГАЮТЬСЯ між собою — це 100% актуальний графік.
     2. Якщо одне з джерел оновилося відносно свого попереднього стану (або з'явилося вперше для цієї дати)
-       і відрізняється від поточного JSON — беремо його.
+       і відрізняється від поточного JSON — беремо його першим.
     3. Інакше утримуємо поточний збережений графік (prev_merged_slots), щоб застарілий сайт не відкотив зміни.
     """
     valid_sources = {name: sl for name, sl in sources_slots.items() if sl is not None}
@@ -277,6 +310,7 @@ def pick_best_slots(sources_slots, prev_merged_slots, prev_per_source):
 
     # 3. Якщо жодне джерело не змінилося відносно себе, але вже є збережений непорожній графік — тримаємо його
     if prev_merged_slots and has_outages(prev_merged_slots):
+        # Якщо обидва сайти офіційно прибрали відключення (змінилися з непорожніх на порожні)
         if valid_sources and not non_empty and all(
             prev_per_source.get(name) is not None and valid_sources[name] != prev_per_source[name]
             for name in valid_sources
@@ -366,15 +400,13 @@ def save_results(qd_list, now):
 
 
 def main():
-    log("🔌 GPV ВОЕ ВІННИЦЯ - Dual-Source Parser (BezSvitla + KolyBude API)")
+    log("🔌 GPV ВОЕ ВІННИЦЯ - Dual-Source Parser (BezSvitla HTML + KolyBude Playwright)")
     now = datetime.now(KYIV_TZ)
     td = now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=KYIV_TZ)
     tm = td + timedelta(days=1)
 
     tts_str = str(int(td.timestamp()))
     tmt_str = str(int(tm.timestamp()))
-    today_date_str = td.strftime('%Y-%m-%d')
-    tomorrow_date_str = tm.strftime('%Y-%m-%d')
 
     prev_data = load_previous_data()
     sources_cache = load_sources_cache()
@@ -386,9 +418,9 @@ def main():
 
     s = create_session()
 
-    # Паралельно запускаємо 1 запит до KolyBude API та 12 запитів до BezSvitla
-    with ThreadPoolExecutor(max_workers=6) as executor:
-        f_kol_all = executor.submit(fetch_kolybude_all, s, today_date_str, tomorrow_date_str)
+    # Паралельно запускаємо Playwright для KolyBude та 12 потоків для BezSvitla
+    with ThreadPoolExecutor(max_workers=7) as executor:
+        f_kol_all = executor.submit(fetch_kolybude_all_playwright)
         bez_futures = {q: executor.submit(fetch_bezsvitla, s, q) for q in ALL_QUEUE_KEYS}
 
         kol_all = f_kol_all.result()
