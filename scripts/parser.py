@@ -8,7 +8,6 @@ import json
 import os
 import sys
 import re
-import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from bs4 import BeautifulSoup
@@ -42,6 +41,19 @@ ALL_QUEUE_KEYS = list(QUEUE_MAPPING)
 KYIV_TZ = timezone(timedelta(hours=2))
 OUTPUT_FILE = "data/Vinnytsiaoblenerho.json"
 SOURCES_CACHE_FILE = "data/sources_cache.json"
+
+PRESET_TIME_ZONE = {
+    str(i): [f"{i-1:02d}-{i:02d}", f"{i-1:02d}:00", f"{i:02d}:00"]
+    for i in range(1, 25)
+}
+
+PRESET_TIME_TYPE = {
+    "yes": "Світло є",
+    "maybe": "Можливе відключення",
+    "no": "Світла немає",
+    "first": "Світла не буде перші 30 хв.",
+    "second": "Світла не буде другі 30 хв"
+}
 
 
 def create_session():
@@ -157,7 +169,6 @@ def parse_kolybude_block(soup, block_id):
     intervals = []
     for span in summary.find_all('span', recursive=False):
         txt = span.get_text(" ", strip=True)
-        # Відфільтровуємо бейдж статусу ("Без світла 8 год" / "Відключень не передбачено")
         if parse_time_slot(txt):
             intervals.append(txt)
 
@@ -286,7 +297,6 @@ def pick_best_slots(sources_slots, prev_merged_slots, prev_per_source):
     valid_sources = {name: sl for name, sl in sources_slots.items() if sl is not None}
     non_empty = {name: sl for name, sl in valid_sources.items() if has_outages(sl)}
 
-    # 1. Якщо кілька джерел дають відключення і вони ідентичні — сайти синхронізовані, беремо їх
     if len(non_empty) >= 2:
         unique_schedules = list(non_empty.values())
         if all(sl == unique_schedules[0] for sl in unique_schedules[1:]):
@@ -294,7 +304,6 @@ def pick_best_slots(sources_slots, prev_merged_slots, prev_per_source):
             status = "synced" if unique_schedules[0] != prev_merged_slots else "ok"
             return unique_schedules[0], f"{names_label} ({status})"
 
-    # 2. Перевіряємо, чи якесь із джерел оновилося відносно САМОГО СЕБЕ (або з'явилося вперше для цієї дати)
     changed_non_empty = []
     for name, sl in non_empty.items():
         old_src_sl = prev_per_source.get(name)
@@ -308,9 +317,7 @@ def pick_best_slots(sources_slots, prev_merged_slots, prev_per_source):
         name, sl = changed_non_empty[0]
         return sl, f"{name} (synced)"
 
-    # 3. Якщо жодне джерело не змінилося відносно себе, але вже є збережений непорожній графік — тримаємо його
     if prev_merged_slots and has_outages(prev_merged_slots):
-        # Якщо обидва сайти офіційно прибрали відключення (змінилися з непорожніх на порожні)
         if valid_sources and not non_empty and all(
             prev_per_source.get(name) is not None and valid_sources[name] != prev_per_source[name]
             for name in valid_sources
@@ -322,12 +329,10 @@ def pick_best_slots(sources_slots, prev_merged_slots, prev_per_source):
         src_label = "+".join(matching) if matching else "cached"
         return prev_merged_slots, src_label
 
-    # 4. Перший запуск або досі не було відключень: беремо перше непорожнє джерело
     if non_empty:
         first_name = next(iter(non_empty))
         return non_empty[first_name], first_name
 
-    # 5. Обидва джерела порожні
     if valid_sources:
         first_name = next(iter(valid_sources))
         return valid_sources[first_name], f"{first_name} (empty)"
@@ -335,11 +340,15 @@ def pick_best_slots(sources_slots, prev_merged_slots, prev_per_source):
     return {str(i): "yes" for i in range(1, 25)}, "fallback"
 
 
-def transform_to_gpv(qd, now):
+def transform_to_gpv(qd, now, include_tomorrow=False):
     td = now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=KYIV_TZ)
-    tts, tmt = int(td.timestamp()), int((td + timedelta(days=1)).timestamp())
+    tts = int(td.timestamp())
+    tmt = int((td + timedelta(days=1)).timestamp())
+
+    target_timestamps = [tts, tmt] if include_tomorrow else [tts]
     data = {}
-    for ts in [tts, tmt]:
+
+    for ts in target_timestamps:
         data[str(ts)] = {}
         for qk in ALL_QUEUE_KEYS:
             gpv_key = QUEUE_TO_GPV[qk]
@@ -349,45 +358,32 @@ def transform_to_gpv(qd, now):
             else:
                 slots = {str(i): "yes" for i in range(1, 25)}
             data[str(ts)][gpv_key] = slots
+
     return data
 
 
-def save_results(qd_list, now):
-    data = transform_to_gpv(qd_list, now)
+def save_results(qd_list, now, had_prev_tomorrow=False):
+    # Додаємо завтрашній день у JSON лише якщо на завтра є відключення хоча б по одній черзі
+    # або якщо графік на завтра вже був опублікований раніше (на випадок офіційного скасування)
+    has_tomorrow_outages = any(
+        q and has_outages(q.get('tomorrow_slots')) for q in qd_list
+    )
+    include_tomorrow = has_tomorrow_outages or had_prev_tomorrow
+
+    data = transform_to_gpv(qd_list, now, include_tomorrow=include_tomorrow)
+    last_updated_iso = now.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
     result = {
         "regionId": "vinnytsia",
-        "lastUpdated": int(now.timestamp()),
+        "lastUpdated": last_updated_iso,
         "fact": {
             "data": data,
             "update": now.strftime('%d.%m.%Y %H:%M'),
             "today": int(now.replace(hour=0, minute=0, second=0, tzinfo=KYIV_TZ).timestamp())
         },
         "preset": {
-            "days": {
-                "1": "Понеділок",
-                "2": "Вівторок",
-                "3": "Середа",
-                "4": "Четвер",
-                "5": "П'ятниця",
-                "6": "Субота",
-                "7": "Неділя"
-            },
-            "sch_names": {f"GPV{k}": f"Черга {k}" for k in QUEUE_MAPPING},
-            "updateFact": now.strftime('%d.%m.%Y %H:%M')
-        },
-        "lastUpdateStatus": {
-            "status": "parsed",
-            "ok": True,
-            "code": 200,
-            "message": None,
-            "at": int(now.timestamp()),
-            "attempt": 1
-        },
-        "regionAffiliation": "Вінницька область",
-        "meta": {
-            "schemaVersion": "1.0.0",
-            "contentHash": hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+            "time_zone": PRESET_TIME_ZONE,
+            "time_type": PRESET_TIME_TYPE
         }
     }
 
@@ -395,7 +391,8 @@ def save_results(qd_list, now):
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
 
-    log(f"✅ SAVED: {OUTPUT_FILE} ({len([q for q in qd_list if q])}/12)")
+    days_label = "сьогодні + завтра" if include_tomorrow else "тільки сьогодні"
+    log(f"✅ SAVED: {OUTPUT_FILE} ({len([q for q in qd_list if q])}/12, {days_label})")
     return True
 
 
@@ -409,6 +406,7 @@ def main():
     tmt_str = str(int(tm.timestamp()))
 
     prev_data = load_previous_data()
+    had_prev_tomorrow = tmt_str in prev_data
     sources_cache = load_sources_cache()
 
     valid_ts = {tts_str, tmt_str}
@@ -418,7 +416,6 @@ def main():
 
     s = create_session()
 
-    # Паралельно запускаємо Playwright для KolyBude та 12 потоків для BezSvitla
     with ThreadPoolExecutor(max_workers=7) as executor:
         f_kol_all = executor.submit(fetch_kolybude_all_playwright)
         bez_futures = {q: executor.submit(fetch_bezsvitla, s, q) for q in ALL_QUEUE_KEYS}
@@ -470,7 +467,7 @@ def main():
         })
 
     save_sources_cache(clean_cache)
-    save_results(qdata, now)
+    save_results(qdata, now, had_prev_tomorrow=had_prev_tomorrow)
     log("🎉 ГОТОВО!")
 
 
